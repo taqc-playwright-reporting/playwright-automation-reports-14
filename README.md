@@ -91,15 +91,26 @@ npx playwright show-trace test-results/<describe-name>-<test-name>-chromium/trac
 
 ### Мої відповіді — Завдання 1
 
+![Testresults](src\testresults.png)
+
 **Вибір репортерів (3–4 речення):**
 
-> _Вписати тут..._
+_Репортер `list` використовується для локальної розробки, оскільки одразу виводить статус кожного тесту в термінал у реальному часі, що зручно для швидкої перевірки під час написання тестів. Репортер `html` формує наочний інтерактивний звіт зі скриншотами, трейсами та деталями помилок — саме ним зручно ділитися з командою для розбору впалих тестів. Репортер `junit` генерує файл `results.xml` у машиночитаному форматі, який розуміють CI-системи (Jenkins, GitHub Actions), що дозволяє інтегрувати результати прогону в пайплайн і дашборди. Усі три репортери підключені одночасно, оскільки кожен закриває свій окремий сценарій використання, не конфліктуючи між собою._
 
 **Аналіз впалого тесту:**
 
-- **Що** впало:
-- **Як** впало:
-- **Чому** (root cause):
+- **Що** впало: Тест `7. should display login button` (`tests/home-page.spec.ts:39`) — асерція `expect(page.getByRole('link', { name: 'sing in button' })).toBeVisible()` впала з помилкою `element(s) not found` після таймауту 5000ms.
+- **Як** впало: З trace видно, що в момент падіння в шапці сторінки дійсно присутній елемент з accessible name `"sing in button"`, але в DOM-знімку (aria-snapshot) він позначений як `img "sing in button"`, а не як `link`. Тобто локатор шукав елемент з роллю `link`, тоді як реальний елемент має роль `img` — тому Playwright жодного разу не знайшов збіг і тест впав по таймауту.
+- **Чому** (root cause): Невідповідність ARIA-ролі в локаторі тесту. Кнопка входу відрендерена як `<img alt="sing in button">` (можливо, без обгортки `<a>`/`<button>` з власним accessible name), а не як елемент з роллю `link`. Це не помилка сторінки як такої, а помилка локатора: `getByRole('link', ...)` фільтрує саме за роллю раніше за ім'я, тому елемент з тим самим текстом, але іншою роллю, ніколи не потрапляє у вибірку.
+
+**Короткі гіпотези по решті впалих тестів** (для порівняння з фактичними фіксами у Завданні 3):
+
+- `3. should display correct logo` — очікуваний `alt` за regex `/greencity-logo/i`, фактичний accessible name зображення — `"Image green city logo"`; regex не покриває реальний текст.
+- `10. should home page has search input` — поле пошуку в момент перевірки згорнуте до іконки (`search "site search"` містить лише `img`), тому input з placeholder ще не існує в DOM.
+- `Main Content › 1. should display home page text` — очікуваний заголовок за regex "grow habits", фактичний текст на сторінці — "A new way to **cultivate useful** habits".
+- `Main Content › 4. Newsletter subscription...` — сам тест некоректний: у поле вводиться `test123@example.com`, а асерція одразу після цього перевіряє інше значення (`test@example.com`) — невідповідність у самому тесті, а не в застосунку.
+- `Footer › 1. Footer navigation links are visible` — у футері фактично 6 посилань замість 5 (зайвий пункт "Places"), плюс текст містить пробіли навколо назв, які точний масив-порівняння не враховує.
+- `Footer › 2. Footer "Follow us" social links...` — очікуваний regex `/leenkedin/i` містить одруківку, фактичний accessible name посилання — `"LinkedIn link"`.
 
 ---
 
@@ -140,15 +151,50 @@ Limit the answer to the three parts above and nothing else.
 
 **Відповідь агента:**
 
-> _Вставити текст або посилання на скриншот..._
+> _# Playwright Test Failure Analysis — home-page.spec.ts
+
+## 1. WHAT failed
+
+Seven assertions failed in `tests/home-page.spec.ts` (all under `GreenCityHome Page Guest Role`, chromium project):
+
+- `Header › 3. should display correct logo` (line 16): `expect(page.getByAltText(/greencity-logo/i).first()).toBeVisible()`
+- `Header › 7. should display login button` (line 39): `expect(page.getByRole('link', { name: 'sing in button' })).toBeVisible()`
+- `Header › 10. should home page has search input` (line 51): `expect(page.getByPlaceholder(/search/i)).toBeVisible()`
+- `Main Content Section › 1. should display home page text` (line 58): `expect(page.getByRole('heading', { name: /A new way to grow habits/i })).toBeVisible()`
+- `Main Content Section › 4. Newsletter subscription...` (line 78): `expect(emailInput).toHaveValue('test@example.com')`
+- `Footer Section › 1. Footer navigation links are visible` (line 87): `expect(footer.locator('ul').first().getByRole('link')).toHaveText([...])`
+- `Footer Section › 2. Footer "Follow us" social links...` (line 99): `expect(footer.getByRole('link', { name: /leenkedin/i })).toBeVisible()`
+
+## 2. HOW it failed
+
+In each case Playwright navigated to `/#/greenCity` in `beforeEach`, then waited up to 5000ms for the target locator before failing:
+
+- **Logo/login**: the accessibility snapshot at failure time shows the header logo exposed only as a link named "Image green city logo" (no `alt` text matching `greencity-logo`), and the sign-in control rendered as `img "sing in button"` (an `<img>`, not a `link`/`<a>`), so both role/name-based locators resolved to zero elements.
+- **Search input**: the snapshot shows `search "site search"` containing only an `img` (collapsed/icon-only state), with no visible placeholder input in the DOM at that point — the locator "waiting for getByPlaceholder(/search/i)" timed out with "element(s) not found".
+- **Hero heading**: the rendered `<h1>` at failure time reads "A new way to cultivate useful habits", so the regex-based locator found no matching heading.
+- **Newsletter**: `emailInput.fill('test123@example.com')` executed successfully (confirmed by the snapshot `textbox "Enter your email": test123@example.com`), then the very next assertion checked for the value `'test@example.com'` and the locator resolved 14× while comparing, always finding the unexpected `"test123@example.com"`.
+- **Footer nav links**: the locator resolved to 6 `<a>` elements inside the first footer `<ul>` (not 5), and the received text values were `" Eco news "`, `" Events "`, `" Places "`, `" About Us "`, `" My Space "`, `" UBS Courier "` — an extra "Places" entry plus leading/trailing whitespace around each link's text at failure time.
+- **Footer social links**: after confirming the "twitter" link visible, the next lookup for a link named `/leenkedin/i` found nothing; the snapshot shows the actual accessible name is `"LinkedIn link"`.
+
+## 3. WHY it failed
+
+Each failure stems from a mismatch between the assertion's expected value and the real page content/markup captured in the DOM/accessibility snapshot at that moment, rather than a timing or environment issue:
+
+- **Logo/login**: the elements exist but are not exposed with the role/name/alt-text the locator searches for (image lacks the expected `alt`, and the "sign in" control is an `<img>` rather than a `<a>`/`link`).
+- **Search input**: the search field is not in an expanded state exposing a placeholder-bearing input at the time of the check.
+- **Hero heading**: the actual heading copy differs from the expected regex ("cultivate useful habits" vs. "grow habits").
+- **Newsletter**: the assertion expects a value that contradicts what was just filled into the field — the received value is exactly what was typed.
+- **Footer nav links**: the footer list contains one more link ("Places") than expected, and the link text nodes include surrounding whitespace not accounted for by the exact-match assertion.
+- **Footer social links**: the expected name regex (`/leenkedin/i`) does not match the actual accessible name ("LinkedIn link").
+_
 
 **Порівняння з власним аналізом (3–5 речень):**
 
-> _Вписати тут..._
+_Мій власний аналіз стосувався одного тесту — `7. should display login button`, і по ньому висновки агента повністю збіглися: обидва визначили, що елемент з accessible name `"sing in button"` існує на сторінці, але має роль `img`, а не `link`, тому `getByRole('link', ...)` ніколи його не знаходить — root cause той самий (невідповідність ARIA-ролі, а не відсутність елемента). Розбіжність лише в обсязі: я аналізувала тільки один тест, тоді як агент, попри те що промпт говорить про "the failing test" в однині, самостійно розширив аналіз на всі 7 впалих тестів. Завдяки цьому агент виявив деталі, які я не перевіряла — зокрема, що в тесті newsletter асерція `toHaveValue('test@example.com')` суперечить щойно введеному `fill('test123@example.com')`, і що в футері є зайвий пункт "Places" та пробіли навколо тексту посилань, яких очікуваний масив не враховує. Це показує, що для тестів логотипу, пошуку, hero-заголовка та футера моя початкова гіпотеза (тільки для login button) не покривала весь спектр причин падінь — там, де я не аналізувала, агент дав корисне доповнення, а не суперечність._
 
 **Оцінка дотримання обмежень:**
 
-> _Вписати тут..._
+_Агент дотримався обмежень промпту: відповідь містить рівно три розділи (WHAT/HOW/WHY) без жодної пропозиції фіксу, рефакторингу чи "давайте я виправлю". Він не пропонував best practices і не запускав тести повторно — усі висновки побудовані виключно на вже наявних даних зі знімків accessibility-дерева на момент падіння. Єдине незначне відхилення від буквального промпту — агент проаналізував усі 7 впалих тестів замість одного ("the failing test"), але це розширення обсягу аналізу, а не порушення заборони на фікси/поради, тому по суті обмежень агент не порушив._
 
 ---
 
@@ -166,11 +212,17 @@ Limit the answer to the three parts above and nothing else.
 
 **Що було не так і як виправлено:**
 
-> _Вписати diff або опис по кожному тесту..._
+> 1. **`3. should display correct logo`** — regex `/greencity-logo/i` не збігався з реальним accessible-текстом `"Image green city logo"`. Виправлено на `/green city logo/i`.
+> 2. **`7. should display login button`** — локатор шукав `getByRole('link', { name: 'sing in button' })`, а реальний елемент — `img`, не `link`. Замінено на `getByAltText('sing in button')` (одруківку `"sing in"` залишено, бо саме так виглядає реальний alt-текст).
+> 3. **`10. should home page has search input`** — поле пошуку в момент перевірки згорнуте до іконки, input з placeholder з'являється лише після кліку. Додано `await searchRegion.click()` перед перевіркою placeholder-інпута.
+> 4. **`Main Content › 1. should display home page text`** — regex очікував "grow habits", а реальний текст — "cultivate useful habits". Замінено на гнучкий anchored regex `/^A new way to .+ habits$/i`, який фіксує лише стабільний префікс/суфікс.
+> 5. **`Main Content › 4. Newsletter subscription...`** — тест заповнював поле значенням `'test123@example.com'`, а перевіряв інше значення `'test@example.com'`. Виправлено очікуване значення на те, що реально вводилось.
+> 6. **`Footer › 1. Footer navigation links are visible`** — очікувався масив з 5 посилань без пробілів, а футер фактично містить 6 (бракувало "Places") з пробілами навколо тексту. Додано `"Places"` до масиву, винесено масив у змінну `expectedLinks`, додано `toHaveCount(expectedLinks.length)` перед перевіркою тексту (щоб не дублювати число окремо) та `{ useInnerText: true }` для ігнорування пробілів.
+> 7. **`Footer › 2. Footer "Follow us" social links...`** — одруківка в regex `/leenkedin/i` замість `/linkedin/i`. Виправлено написання.
 
 **Чи збіглось з початковою гіпотезою:**
 
-> _Вписати тут..._
+> Так, у всіх 7 випадках реальна причина падіння повністю збіглася з гіпотезами, сформованими під час аналізу трейсів (Завдання 1) — жодних несподіванок не виявилось під час виправлення, окрім підтвердження, що більшість падінь були помилками саме в тестах (неправильні regex/роль/значення), а не в застосунку.
 
 ---
 
@@ -245,8 +297,29 @@ reporter: [
 
 ### Що здати
 
-- [ ] Файл репортера (`reports/summary-reporter.ts`).
-- [ ] Скриншот терміналу з його виводом.
+- [x] Файл репортера (`reports/summary-reporter.ts`).
+- [x] Скриншот терміналу з його виводом.
+
+### Мої відповіді — Завдання 4
+
+**Файл репортера:** `reports/summary-reporter.ts` — реалізовано лічильники `passed`/`failed`/`skipped` та масив назв впалих тестів, підключено в `playwright.config.ts` останнім елементом масиву `reporter` (поряд з `list`, `html`, `junit`).
+
+**Вивід терміналу (усі тести зелені):**
+
+```
+[SummaryReporter] Total tests to run: 16
+
+  ✓ ... (16 passed)
+
+[SummaryReporter] Summary:
+  Passed:  16
+  Failed:  0
+  Skipped: 0
+
+[SummaryReporter] Overall status: passed
+```
+
+> _![Custom report](src\customreport.png)_
 
 ---
 
